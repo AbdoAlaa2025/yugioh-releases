@@ -9,6 +9,10 @@ on:
       sha256:
         description: 'Expected sha256 of the plugin apk'
         required: false
+      api:
+        description: 'Android API level of the arm64 image'
+        required: false
+        default: '34'
 
 permissions:
   contents: write
@@ -39,8 +43,8 @@ jobs:
         run: |
           set -e
           export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
-          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "platform-tools" "emulator" "system-images;android-30;google_apis;arm64-v8a" > /dev/null
-          echo no | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/avdmanager" create avd -n arm -k "system-images;android-30;google_apis;arm64-v8a" -d pixel_5 --force
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "platform-tools" "emulator" "system-images;android-${{ inputs.api }};google_apis;arm64-v8a" > /dev/null
+          echo no | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/avdmanager" create avd -n arm -k "system-images;android-${{ inputs.api }};google_apis;arm64-v8a" -d pixel_5 --force
       - name: Boot the arm64 emulator in software
         run: |
           set -e
