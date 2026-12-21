@@ -7,6 +7,8 @@ say() { echo "== $*"; }
 adb wait-for-device
 adb shell settings put global window_animation_scale 0 || true
 adb shell settings put global transition_animation_scale 0 || true
+# A system dialog ("isn't responding") takes the focus and eats every tap.
+adb shell settings put global hide_error_dialogs 1 || true
 
 say "allow installs from this app, the way the player does once"
 adb shell appops set "$PKG" REQUEST_INSTALL_PACKAGES allow || true
