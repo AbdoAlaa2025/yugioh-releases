@@ -15,8 +15,8 @@ permissions:
 
 jobs:
   proof:
-    runs-on: macos-14
-    timeout-minutes: 45
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
       - name: Fetch the two apks from this repository
@@ -32,18 +32,29 @@ jobs:
         if: ${{ inputs.sha256 != '' }}
         run: |
           set -e
-          got=$(shasum -a 256 apks/*.apk | cut -d' ' -f1)
+          got=$(sha256sum apks/*.apk | cut -d' ' -f1)
           echo "got=$got"
           test "$got" = "${{ inputs.sha256 }}"
+      - name: SDK packages for an arm64 image
+        run: |
+          set -e
+          export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "platform-tools" "emulator" "system-images;android-30;google_apis;arm64-v8a" > /dev/null
+          echo no | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/avdmanager" create avd -n arm -k "system-images;android-30;google_apis;arm64-v8a" -d pixel_5 --force
+      - name: Boot the arm64 emulator in software
+        run: |
+          set -e
+          export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          export PATH="$ANDROID_SDK_ROOT/emulator:$ANDROID_SDK_ROOT/platform-tools:$PATH"
+          nohup emulator -avd arm -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel off -memory 2048 > emu.log 2>&1 &
+          adb wait-for-device
+          timeout 4800 bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = "1" ]; do sleep 20; done'
+          adb shell settings put global window_animation_scale 0 || true
+          adb shell settings put global transition_animation_scale 0 || true
+          adb shell svc power stayon true || true
+          tail -20 emu.log
       - name: Emulator proof
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 34
-          target: google_apis
-          arch: arm64-v8a
-          profile: pixel_6
-          disable-animations: true
-          script: bash scripts/update-proof.sh
+        run: bash scripts/update-proof.sh
       - name: Keep the shots
         if: always()
         uses: actions/upload-artifact@v4
