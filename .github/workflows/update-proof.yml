@@ -1,0 +1,53 @@
+name: update-proof
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Draft release tag holding the plugin build'
+        required: true
+      sha256:
+        description: 'Expected sha256 of the plugin apk'
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    runs-on: macos-14
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the two apks from this repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          mkdir -p apks old
+          gh release download "${{ inputs.tag }}" --repo "${{ github.repository }}" -p '*.apk' -D apks
+          gh release download v0.2.3 --repo "${{ github.repository }}" -p '*.apk' -D old
+          ls -l apks old
+      - name: The file must be the one that was named
+        if: ${{ inputs.sha256 != '' }}
+        run: |
+          set -e
+          got=$(shasum -a 256 apks/*.apk | cut -d' ' -f1)
+          echo "got=$got"
+          test "$got" = "${{ inputs.sha256 }}"
+      - name: Emulator proof
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: arm64-v8a
+          profile: pixel_6
+          disable-animations: true
+          script: bash scripts/update-proof.sh
+      - name: Keep the shots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: proof
+          path: shots/
+          if-no-files-found: warn
