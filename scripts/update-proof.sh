@@ -8,6 +8,9 @@ adb wait-for-device
 adb shell settings put global window_animation_scale 0 || true
 adb shell settings put global transition_animation_scale 0 || true
 
+say "allow installs from this app, the way the player does once"
+adb shell appops set "$PKG" REQUEST_INSTALL_PACKAGES allow || true
+
 say "install the published 0.2.3"
 adb install -r old/*.apk | tee shots/01-install-old.txt
 adb shell dumpsys package "$PKG" | grep -E 'versionName|versionCode' | head -3 | tee shots/02-version-old.txt
