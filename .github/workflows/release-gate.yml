@@ -1,0 +1,117 @@
+name: release-gate
+
+# The gate Android itself applies when it upgrades an installed app, checked
+# against the apk that is already published:
+#   - the package name must not change (a new name is a second app)
+#   - the signing certificate must not change (Android refuses the update)
+#   - the versionCode must go up (Android refuses a downgrade)
+#   - minSdk must not go up (phones that ran the old build must still install)
+# A published release that breaks any of them is reported and the job fails.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      to_tag:
+        description: 'Release tag to check (default: the newest published release)'
+        required: false
+        default: ''
+      from_tag:
+        description: 'Release tag to compare against (default: the one published before it)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pick the two releases
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          to="${{ inputs.to_tag }}"
+          from="${{ inputs.from_tag }}"
+          if [ -z "$to" ]; then to="${{ github.event.release.tag_name }}"; fi
+          tags=$(gh release list --repo "${{ github.repository }}" --exclude-drafts --limit 30 --json tagName,createdAt --jq 'sort_by(.createdAt) | reverse | .[].tagName')
+          echo "published, newest first: $(echo $tags | tr '\n' ' ')"
+          if [ -z "$to" ]; then to=$(echo "$tags" | head -1); fi
+          if [ -z "$from" ]; then from=$(echo "$tags" | grep -vx "$to" | head -1 || true); fi
+          echo "to=$to from=$from"
+          echo "to=$to" >> "$GITHUB_OUTPUT"
+          echo "from=$from" >> "$GITHUB_OUTPUT"
+
+      - name: No earlier release to compare against
+        if: steps.pick.outputs.from == ''
+        run: echo "First published release (${{ steps.pick.outputs.to }}): nothing to compare against yet."
+
+      - name: Fetch both apks
+        if: steps.pick.outputs.from != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          mkdir -p old new
+          gh release download "${{ steps.pick.outputs.from }}" --repo "${{ github.repository }}" -p '*.apk' -D old
+          gh release download "${{ steps.pick.outputs.to }}" --repo "${{ github.repository }}" -p 'yugioh-*.apk' -D new
+          ls -l old new
+          sha256sum old/*.apk new/*.apk
+
+      - name: Compare the manifests
+        if: steps.pick.outputs.from != ''
+        run: |
+          set -uo pipefail
+          SDK="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          AAPT=$(ls "$SDK"/build-tools/*/aapt2 | sort -V | tail -1)
+          SIGNER=$(ls "$SDK"/build-tools/*/apksigner | sort -V | tail -1)
+          echo "aapt2: $AAPT"
+
+          read_pkg() { "$AAPT" dump badging "$1" | sed -n "s/^package: name='\([^']*\)'.*versionCode='\([0-9]*\)'.*/\1 \2/p" | head -1; }
+          read_min() {
+            v=$("$AAPT" dump xmltree --file AndroidManifest.xml "$1" | grep -o 'minSdkVersion(0x0101020c)=[0-9]*' | head -1 | cut -d= -f2)
+            echo "${v:-1}"
+          }
+          read_cert() { "$SIGNER" verify --print-certs "$1" 2>/dev/null | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1; }
+
+          old_apk=$(ls old/*.apk | head -1)
+          new_apk=$(ls new/yugioh-${{ steps.pick.outputs.to }}.apk 2>/dev/null || ls new/*.apk | head -1)
+
+          read -r old_pkg old_vc <<< "$(read_pkg "$old_apk")"
+          read -r new_pkg new_vc <<< "$(read_pkg "$new_apk")"
+          old_min=$(read_min "$old_apk"); new_min=$(read_min "$new_apk")
+          old_cert=$(read_cert "$old_apk"); new_cert=$(read_cert "$new_apk")
+
+          {
+            echo "release gate: ${{ steps.pick.outputs.from }} -> ${{ steps.pick.outputs.to }}"
+            echo "old apk: $old_apk"
+            echo "new apk: $new_apk"
+            printf '%-14s %-42s %-42s\n' property old new
+            printf '%-14s %-42s %-42s\n' package "$old_pkg" "$new_pkg"
+            printf '%-14s %-42s %-42s\n' versionCode "$old_vc" "$new_vc"
+            printf '%-14s %-42s %-42s\n' minSdk "$old_min" "$new_min"
+            printf '%-14s %-42s %-42s\n' cert-sha256 "$old_cert" "$new_cert"
+          } | tee gate-report.txt
+
+          fail=0
+          [ "$old_pkg" = "$new_pkg" ] || { echo "REFUSED: package changed ($old_pkg -> $new_pkg). Android treats it as a different app." | tee -a gate-report.txt; fail=1; }
+          if [ -z "$old_cert" ] || [ "$old_cert" != "$new_cert" ]; then echo "REFUSED: signing certificate changed. Android refuses to update an app signed by another key." | tee -a gate-report.txt; fail=1; fi
+          if ! [ "$new_vc" -gt "$old_vc" ] 2>/dev/null; then echo "REFUSED: versionCode did not go up ($old_vc -> $new_vc)." | tee -a gate-report.txt; fail=1; fi
+          if ! [ "$new_min" -le "$old_min" ] 2>/dev/null; then echo "REFUSED: minSdk went up ($old_min -> $new_min). Phones that ran the old build would stop getting updates." | tee -a gate-report.txt; fail=1; fi
+          if [ "$fail" = "0" ]; then echo "GATE OK: this release installs over the previous one." | tee -a gate-report.txt; fi
+          exit $fail
+
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-gate-report
+          path: gate-report.txt
+          if-no-files-found: warn
