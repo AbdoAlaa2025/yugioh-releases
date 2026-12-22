@@ -80,7 +80,15 @@ jobs:
             v=$("$AAPT" dump xmltree --file AndroidManifest.xml "$1" | grep -o 'minSdkVersion(0x0101020c)=[0-9]*' | head -1 | cut -d= -f2)
             echo "${v:-1}"
           }
-          read_cert() { "$SIGNER" verify --print-certs "$1" 2>/dev/null | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1; }
+          # Two ways to read the signing certificate: apksigner first, then
+          # keytool. Whichever answers is normalised to lower-case hex.
+          read_cert() {
+            c=$("$SIGNER" verify --print-certs "$1" 2>/dev/null | sed -n 's/.*certificate SHA-256 digest: *//p' | head -1 | tr -d ' \r')
+            if [ -z "$c" ]; then
+              c=$(keytool -printcert -jarfile "$1" 2>/dev/null | sed -n 's/.*SHA256: *//p' | head -1 | tr -d ': \r' | tr 'A-F' 'a-f')
+            fi
+            echo "$c"
+          }
 
           old_apk=$(ls old/*.apk | head -1)
           new_apk=$(ls new/yugioh-${{ steps.pick.outputs.to }}.apk 2>/dev/null || ls new/*.apk | head -1)
