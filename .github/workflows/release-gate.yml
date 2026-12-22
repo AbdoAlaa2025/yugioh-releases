@@ -51,7 +51,8 @@ jobs:
 
       - name: No earlier release to compare against
         if: steps.pick.outputs.from == ''
-        run: echo "First published release (${{ steps.pick.outputs.to }}): nothing to compare against yet."
+        run: |
+          echo "First published release (${{ steps.pick.outputs.to }}): nothing to compare against yet."
 
       - name: Fetch both apks
         if: steps.pick.outputs.from != ''
