@@ -21,9 +21,13 @@ on:
         description: 'Release tag to compare against (default: the one published before it)'
         required: false
         default: ''
+      refuse_tag:
+        description: 'Test hook: run the refuse step against this tag even on a manual run'
+        required: false
+        default: ''
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   gate:
@@ -116,6 +120,31 @@ jobs:
           if ! [ "$new_min" -le "$old_min" ] 2>/dev/null; then echo "REFUSED: minSdk went up ($old_min -> $new_min). Phones that ran the old build would stop getting updates." | tee -a gate-report.txt; fail=1; fi
           if [ "$fail" = "0" ]; then echo "GATE OK: this release installs over the previous one." | tee -a gate-report.txt; fi
           exit $fail
+
+      - name: Put a refused release back to draft
+        if: failure() && (github.event_name == 'release' || inputs.refuse_tag != '')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          if [ "${{ github.event_name }}" = "release" ]; then
+            tag="${{ github.event.release.tag_name }}"
+            body="${{ github.event.release.body }}"
+          else
+            tag="${{ inputs.refuse_tag }}"
+            body=$(gh release view "$tag" --repo "${{ github.repository }}" --json body -q .body)
+          fi
+          echo "refusing $tag"
+          {
+            printf '%s\n\n' "$body"
+            printf -- '---\n'
+            printf '**Release gate refused this build. It is back in draft until the cause is fixed.**\n\n'
+            printf '```\n'
+            cat gate-report.txt 2>/dev/null || echo "the gate could not read the manifests"
+            printf '```\n'
+          } > notes.md
+          gh release edit "$tag" --repo "${{ github.repository }}" --draft --notes-file notes.md
+          gh release view "$tag" --repo "${{ github.repository }}" --json isDraft -q '"isDraft after refusal: \(.isDraft)"'
 
       - name: Keep the report
         if: always()
