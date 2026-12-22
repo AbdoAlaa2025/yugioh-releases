@@ -1,0 +1,106 @@
+name: upgrade-test
+
+# Proves that the published build installs on top of the previous published
+# build on a real Android runtime: install the old apk, upgrade with -r, and
+# check that the package reports the new versionCode and exists exactly once.
+
+on:
+  workflow_dispatch:
+    inputs:
+      from_tag:
+        description: 'Release tag of the version already published'
+        required: true
+        default: 'v0.2.3'
+      to_tag:
+        description: 'Release tag of the version that must install over it'
+        required: true
+        default: 'v0.4.0'
+      api:
+        description: 'Android API level of the arm64 image'
+        required: true
+        default: '34'
+
+permissions:
+  contents: read
+
+jobs:
+  upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch both apks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          mkdir -p old new
+          gh release download "${{ inputs.from_tag }}" --repo "${{ github.repository }}" -p '*.apk' -D old
+          gh release download "${{ inputs.to_tag }}" --repo "${{ github.repository }}" -p 'yugioh-*.apk' -D new
+          ls -l old new
+          sha256sum old/*.apk new/*.apk
+
+      - name: SDK packages for an arm64 image
+        run: |
+          set -e
+          export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "platform-tools" "emulator" "system-images;android-${{ inputs.api }};google_apis;arm64-v8a" > /dev/null
+          echo no | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/avdmanager" create avd -n arm -k "system-images;android-${{ inputs.api }};google_apis;arm64-v8a" -d pixel_5 --force
+
+      - name: Boot the arm64 emulator in software
+        run: |
+          set -e
+          export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          export PATH="$ANDROID_SDK_ROOT/emulator:$ANDROID_SDK_ROOT/platform-tools:$PATH"
+          nohup emulator -avd arm -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel off -memory 2048 > emu.log 2>&1 &
+          adb wait-for-device
+          timeout 4800 bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = "1" ]; do sleep 20; done'
+          adb shell settings put global hide_error_dialogs 1 || true
+          adb shell svc power stayon true || true
+          adb shell getprop ro.product.cpu.abi
+
+      - name: Install the old build, then upgrade over it
+        run: |
+          set -uo pipefail
+          export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          export PATH="$ANDROID_SDK_ROOT/platform-tools:$PATH"
+          PKG=com.aladdinadv.yugioh
+          OUT=upgrade-proof.txt
+          : > "$OUT"
+          old_apk=$(ls old/*.apk | head -1)
+          new_apk=$(ls new/yugioh-${{ inputs.to_tag }}.apk 2>/dev/null || ls new/*.apk | head -1)
+          echo "old=$old_apk new=$new_apk" | tee -a "$OUT"
+
+          echo "== install old" | tee -a "$OUT"
+          adb install -r "$old_apk" 2>&1 | tee -a "$OUT"
+          before=$(adb shell dumpsys package "$PKG" | grep -m1 versionCode | tr -d '\r')
+          echo "before: $before" | tee -a "$OUT"
+
+          echo "== upgrade in place" | tee -a "$OUT"
+          adb install -r "$new_apk" 2>&1 | tee -a "$OUT"
+          upgrade_rc=${PIPESTATUS[0]}
+          after=$(adb shell dumpsys package "$PKG" | grep -m1 versionCode | tr -d '\r')
+          echo "after: $after" | tee -a "$OUT"
+          count=$(adb shell pm list packages "$PKG" | grep -c "$PKG" | tr -d '\r')
+          echo "packages matching $PKG: $count" | tee -a "$OUT"
+          abi=$(adb shell getprop ro.product.cpu.abi | tr -d '\r')
+          echo "abi: $abi" | tee -a "$OUT"
+
+          fail=0
+          [ "$upgrade_rc" = "0" ] || { echo "FAIL: adb install -r returned $upgrade_rc" | tee -a "$OUT"; fail=1; }
+          echo "$after" | grep -q "versionCode=6" || { echo "FAIL: versionCode is not 6 after upgrade" | tee -a "$OUT"; fail=1; }
+          [ "$count" = "1" ] || { echo "FAIL: expected exactly one package, got $count" | tee -a "$OUT"; fail=1; }
+          echo "$before" | grep -q "versionCode=4" || { echo "NOTE: the old build did not report versionCode=4 (was: $before)" | tee -a "$OUT"; }
+          [ "$fail" = "0" ] && echo "UPGRADE OK" | tee -a "$OUT"
+          exit $fail
+
+      - name: Keep the proof and the emulator log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: upgrade-proof
+          path: |
+            upgrade-proof.txt
+            emu.log
+          if-no-files-found: warn
